@@ -26,12 +26,15 @@ public sealed class Contract
     public GuildRank? RequiredRank;
     public int SkillGold, SkillMerit;
     internal int Payout => Gold+SkillGold;
+    internal int RetryPayment;
     public bool Reported, Paid, Trouble, ParcelCollected;
     public List<string> Events = new();
     public List<string> Cargo = new();
-    public bool Open => Stage is Stage.Active or Stage.Returning or Stage.Stranded or Stage.Escorting or Stage.Travelling;
-    public bool Named => Worker != null && (Worker.StartsWith("npc:") || Worker.StartsWith("custom:"));
-    public bool Funded => Issuer == Guild.PlayerId;
+    [JsonIgnore] public bool Open => Stage is Stage.Active or Stage.Returning or Stage.Stranded or Stage.Escorting or Stage.Travelling;
+    [JsonIgnore] public bool Named => Worker != null && (Worker.StartsWith("npc:",StringComparison.Ordinal) || Worker.StartsWith("custom:",StringComparison.Ordinal));
+    [JsonIgnore] public bool Funded => Issuer == Guild.PlayerId;
+    // A completed rescue earns its own payout, independent of the next fate of the expedition.
+    internal bool Rescuing(Contract expedition) => Parent==expedition.Id && (Stage==Stage.Offered || Open && Stage!=Stage.Returning);
     internal bool EscortInField => Work == Work.Escort && (Worker != Guild.PlayerId || Stage != Stage.Returning);
     internal string RequestDescription() => Work switch
     {
@@ -48,7 +51,7 @@ public sealed class Contract
         string outcome = Paid ? " The guild paid the reward." : Stage == Stage.Failed ? " The assignment failed." : "";
         return $"{RequestDescription()} The reward was {Payout} gold. {claim}{outcome}";
     }
-    public string Title => Work switch
+    [JsonIgnore] public string Title => Work switch
     {
         Work.Procurement => $"Supply {Quantity} × {Item}",
         Work.Courier => "Deliver a parcel to " + RecipientName,
@@ -71,13 +74,45 @@ public sealed class Charter
     [JsonProperty(ObjectCreationHandling=ObjectCreationHandling.Replace,NullValueHandling=NullValueHandling.Ignore)]
     public HashSet<string> BlockedTargets = new() { "npc:Acacia" };
     public List<Contract> Jobs = new();
+    // The save ledger is append-only. Keep the per-turn list small even in long-running worlds.
+    private readonly List<Contract> currentJobs = new();
+    private int indexed;
+    private Contract lastIndexed;
+    internal List<Contract> CurrentJobs
+    {
+        get
+        {
+            if (indexed>Jobs.Count || indexed>0 && Jobs[indexed-1]!=lastIndexed)
+            {
+                currentJobs.Clear();
+                indexed=0;
+            }
+            while (indexed<Jobs.Count)
+            {
+                lastIndexed=Jobs[indexed++];
+                if (lastIndexed.Stage==Stage.Offered || lastIndexed.Open) currentJobs.Add(lastIndexed);
+            }
+            return currentJobs;
+        }
+    }
+    internal List<Contract> PendingRewards;
+    internal readonly Dictionary<string,NeuralNPC> Residents = new();
     public int LastBoardDay = -1;
     public int NextDispatch, NextSimulatedClaim;
     public int Treasury = 300;
     // Rebuilt from paid contracts on load, including contracts signed before ranks existed.
     internal long PlayerMerit;
     internal int VeteranClears;
-    internal GuildStanding Standing => new(PlayerMerit,VeteranClears);
+    private GuildStanding standing;
+    internal GuildStanding Standing
+    {
+        get
+        {
+            if (standing==null || standing.Merit!=PlayerMerit || standing.VeteranClears!=VeteranClears)
+                standing=new GuildStanding(PlayerMerit,VeteranClears);
+            return standing;
+        }
+    }
 
     internal bool Permits(Contract j) => !BlockedGivers.Contains(j.Issuer) &&
         !BlockedTargets.Contains(j.Beneficiary) && !BlockedTargets.Contains(j.Patient);
@@ -142,11 +177,14 @@ public sealed class GuildStore : MonoBehaviour, ISerializableMonoBehavior
         go.SetActive(true);
         return Instance.Data;
     }
-    public void Serialize(BinaryWriter w) { w.Write(1); w.Write(JsonConvert.SerializeObject(Data)); }
+    private static readonly JsonSerializerSettings SaveSettings = new() { NullValueHandling=NullValueHandling.Ignore };
+    public void Serialize(BinaryWriter w) { w.Write(1); w.Write(JsonConvert.SerializeObject(Data,SaveSettings)); }
     public void Deserialize(BinaryReader r)
     {
         if (r.ReadInt32() != 1) throw new InvalidDataException("Unknown guild save format.");
         Data = JsonConvert.DeserializeObject<Charter>(r.ReadString()) ?? throw new InvalidDataException("Missing charter.");
+        foreach (var job in Data.Jobs)
+            if (job.Stage==Stage.Closed && job.Remaining==0) job.Cargo.Clear();
         GuildRanks.Restore(Data);
         Data.WithdrawBlockedOffers();
         var registrar = GetComponent<TurfRegistrar>();

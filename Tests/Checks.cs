@@ -80,6 +80,11 @@ public sealed class Runner : MonoBehaviour
         c.Representative = Guild.Key(rep); c.Members.Add(Guild.Key(worker));
         Guild.Stock(c);
         Check(c.Jobs.Select(j=>j.Work).Distinct().Count() == 5,"Board stocks five types of contract");
+        if (Environment.GetCommandLineArgs().Contains("-guild-history"))
+        {
+            yield return HistoryChecks.Exercise(c,rep,worker);
+            yield break;
+        }
         if (Environment.GetCommandLineArgs().Contains("-guild-ranks"))
         {
             yield return RankChecks.Exercise(c,rep,worker);
@@ -176,13 +181,15 @@ public sealed class Runner : MonoBehaviour
         var workerPos=worker.transform.GetVector2IntPosition();
         var spot=PathfindingEntity.FindFreeTurfsAroundPosition(workerPos).First();
         var herb = supply == "Forest Poppy" ? "prefab_herb_forestpoppy" : "prefab_herb_juniper";
-        UnityEngine.Object.Instantiate(Resources.Load<GameObject>("Prefabs/"+herb),new Vector3(spot.x,spot.y,0),Quaternion.identity);
+        UnityEngine.Object.Instantiate(Resources.Load<GameObject>("Prefabs/"+herb),new Vector3(spot.x,spot.y,0),Quaternion.identity)
+            .GetComponent<TurfRegistrar>().Register();
         job.NextWork=Guild.Now;
         Expeditions.Reset(); Expeditions.Tick();
         Check(job.Progress==2 && job.Cargo.Count==2,"Physical harvesting adds one real item to the same partially filled order");
         if (PartyBridge.Pay != null)
         {
             var enemy=UnityEngine.Object.Instantiate(Resources.Load<GameObject>("Prefabs/prefab_enemy_ooze_green"),new Vector3(spot.x,spot.y,0),Quaternion.identity);
+            enemy.GetComponent<TurfRegistrar>().Register();
             var queue=Traverse.Create(ActionQueue.Instance).Field("queueActions").GetValue<List<QueueAction>>();
             var existing=queue.Count;
             AccessTools.Method(typeof(PathfindingEntity),"OnPreProcessTurn").Invoke(worker.GetComponent<PathfindingEntity>(),null);
@@ -232,6 +239,7 @@ public sealed class Runner : MonoBehaviour
         var paidBalance=(openingBalance.Gold+job.Gold,openingBalance.BonusCount+1);
         spot=PathfindingEntity.FindFreeTurfsAroundPosition(worker.transform.GetVector2IntPosition()).First();
         var finalPlant=UnityEngine.Object.Instantiate(Resources.Load<GameObject>("Prefabs/"+herb),new Vector3(spot.x,spot.y,0),Quaternion.identity).GetComponent<ResourceNode>();
+        finalPlant.GetComponent<TurfRegistrar>().Register();
         finalPlant.OnNPCInteract(worker).GetAwaiter().GetResult();
         Check(job.Stage==Stage.Returning && job.Progress==3 && job.Cargo.Count==3,"Native NPC harvest finishes the partially simulated order after save/load and rescue");
         map.EnterWorldTile(Vector2Int.zero,new Vector2Int(12,1));
@@ -317,6 +325,13 @@ public sealed class Runner : MonoBehaviour
     }
     private static void PutToBed(NeuralNPC npc, NPCRoutine bedtime)
     {
+        // A cold home can wake the bystander to light a fire independently of the guild.
+        foreach (var source in HeatSource.GetUnlitPlotHeatSources(npc.npcName))
+        {
+            var light=source.GetComponent<TileLight>();
+            light.SetTurnsLeft(960);
+            light.Light();
+        }
         npc.GetComponent<EntityMover>().Teleport(bedtime.targetPosition);
         var executor=npc.GetComponent<NPCRoutineExecutor>();
         executor.StartNPCRoutine(bedtime);

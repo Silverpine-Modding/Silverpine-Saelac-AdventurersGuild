@@ -94,6 +94,7 @@ internal static class TileReturnChecks
             Traverse.Create(sprite).Field("forcePropagation").GetValue<bool>());
         var empty=Expeditions.Spaces(Player.Instance.transform.GetVector2IntPosition(),Vector2Int.zero,9).First(p=>!native.ContainsKey(p));
         var original=Object.Instantiate(scenery,new Vector3(empty.x,empty.y,0),Quaternion.identity).GetComponent<RandomSprite>();
+        original.GetComponent<TurfRegistrar>().preventRegistration=true;
         var cell=original.transform.GetVector2IntPosition();
         var record=SerializationManager.SerializeSerializable(new[]{original.gameObject});
         RandomSprite Restore() => SerializationManager.DeserializeSerializable(record).Single().GetComponent<RandomSprite>();
@@ -110,6 +111,7 @@ internal static class TileReturnChecks
 
         var prefab=SerializationManager.GetPrefabFromName("prefab_enemy_cultist");
         var ordinary=Object.Instantiate(prefab);
+        ordinary.GetComponent<TurfRegistrar>().preventRegistration=true;
         var unmarked=SerializationManager.DeserializeSerializable(SerializationManager.SerializeSerializable(new[]{ordinary})).Single();
         Runner.Verify(!unmarked.GetComponent<BountyMark>(),"Ordinary enemies load from records without a guild bounty field");
         ordinary.AddComponent<BountyMark>().ContractId="saved-quarry";

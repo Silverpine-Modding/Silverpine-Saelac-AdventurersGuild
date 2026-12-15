@@ -43,10 +43,11 @@ internal static class GuildRanks
 
     internal static GuildRank Requirement(Contract j)
     {
+        if (j.RequiredRank.HasValue) return j.RequiredRank.Value;
         // Older guild-priced parcels saved their distance in the quoted fee, not in X/Y.
         long crossings=j.Work==Work.Courier ? (j.Funded ? 0 : Math.Max(0,(j.Gold-16L)/5)) :
             Math.Abs((long)j.X)+Math.Abs((long)j.Y);
-        return j.RequiredRank ?? Grade(j,crossings);
+        return Grade(j,crossings);
     }
 
     internal static int Merit(Contract j) => (Requirement(j) switch {

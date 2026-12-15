@@ -20,6 +20,7 @@ internal static class SignChecks
         var owner = plot.owners.First();
         bool temporarilyOwned = WorldInfoManager.Instance.ownedPlots.Add(owner);
         var board = Object.Instantiate(prefab, plot.bounds.min, Quaternion.identity).GetComponent<Sign>();
+        board.GetComponent<TurfRegistrar>().Register();
         var renderer = board.GetComponent<SpriteRenderer>();
         board.OnInteract(Player.Instance.gameObject);
         var root = Traverse.Create(DialogBox.Instance).Field("optionsRoot").GetValue<GameObject>();
@@ -53,6 +54,7 @@ internal static class SignChecks
         Runner.Verify(Object.FindObjectOfType<GuildWindow>(), "Reading the sign with the market art opens the guild window");
 
         var ordinary = Object.Instantiate(prefab).GetComponent<Sign>();
+        ordinary.GetComponent<TurfRegistrar>().preventRegistration=true;
         using var replacement = new MemoryStream();
         var storage = new VersionSafeStorage();
         storage.AddToStorage("message", "Garden");

@@ -13,8 +13,9 @@ internal static class Guild
     internal const string PlayerId = "player", GuildId = "guild";
     internal static readonly string[] Goods = { "Forest Poppy", "Lavender", "Wild Garlic", "Iron Ore", "Juniper Berries" };
     private static readonly Dictionary<(Type, Season),HashSet<string>> resources = new();
+    internal static void ResetWorld() => resources.Clear();
     private static readonly System.Reflection.PropertyInfo ores = AccessTools.Property(typeof(WorldTileGenerator),"Ores");
-    internal static readonly System.Reflection.FieldInfo ResourceName = AccessTools.Field(typeof(ResourceNode),"itemName");
+    internal static readonly AccessTools.FieldRef<ResourceNode,string> ResourceName = AccessTools.FieldRefAccess<ResourceNode,string>("itemName");
     internal static bool Ready => !SerializationManager.loadingSave && Player.Instance && WorldInfoManager.Instance &&
         DungeonGenerationManager.Instance && Player.Instance.worldInventory != null && (!MainMenuUI.Instance || !MainMenuUI.Instance.IsOpen());
     internal static int Now => WorldInfoManager.Instance.TotalTurnCount;
@@ -22,10 +23,24 @@ internal static class Guild
     internal static string Key(NeuralNPC n) => n.TryGetComponent<CustomNPCHandler>(out var c) && !string.IsNullOrEmpty(c.customContentName)
         ? "custom:" + c.customContentName : "npc:" + n.npcName;
     internal static IEnumerable<NeuralNPC> People => NeuralNPC.neuralNPCs.Values.Where(n => n && n.isActiveAndEnabled).Distinct();
-    internal static NeuralNPC Actor(string key) => key == null ? null : People.FirstOrDefault(n => Key(n) == key);
+    internal static NeuralNPC Actor(string key)
+    {
+        if (key==null || key==PlayerId || key==GuildId || key.StartsWith("hire:",StringComparison.Ordinal)) return null;
+        var cache=GuildStore.Current?.Residents;
+        if (cache!=null && cache.TryGetValue(key,out var known) && known && known.isActiveAndEnabled &&
+            NeuralNPC.neuralNPCs.TryGetValue(known.npcName,out var registered) && registered==known && Key(known)==key) return known;
+        foreach (var npc in NeuralNPC.neuralNPCs.Values)
+        {
+            if (!npc || !npc.isActiveAndEnabled || Key(npc)!=key) continue;
+            if (cache!=null) cache[key]=npc;
+            return npc;
+        }
+        cache?.Remove(key);
+        return null;
+    }
     internal static string Name(string key) => key == PlayerId ? (string.IsNullOrWhiteSpace(Player.Instance.playerName) ? "the player" : Player.Instance.playerName) :
         key == GuildId ? "Adventurers’ Guild" : Actor(key)?.GetFinalName() ?? key;
-    internal static Contract Find(string id) => GuildStore.Current?.Jobs.Find(j => j.Id == id);
+    internal static Contract Find(string id) => GuildStore.Current?.Jobs.FindLast(j => j.Id == id);
     internal static bool InRegion(Contract j) => DungeonGenerationManager.Instance.currentPlayerWorldTilePosition == new Vector2Int(j.X,j.Y);
     internal static bool InTown => DungeonGenerationManager.Instance.currentPlayerWorldTilePosition == Vector2Int.zero;
     internal static bool AtCounter(NeuralNPC n) => n && GuildStore.Current?.Representative == Key(n) && Near(n);
@@ -44,8 +59,10 @@ internal static class Guild
         var key = (tile.generator.GetType(),WorldInfoManager.Instance.currentSeason);
         if (resources.TryGetValue(key,out var found)) return found;
         var entries = tile.generator.GetHerbs().Concat((List<WeightedRandomElement<GameObject>>)ores.GetValue(tile.generator));
-        found = new HashSet<string>(entries.Where(e => e.weight > 0 && e.element && e.element.GetComponent<ResourceNode>())
-            .Select(e => (string)ResourceName.GetValue(e.element.GetComponent<ResourceNode>())));
+        found=new HashSet<string>();
+        foreach (var entry in entries)
+            if (entry.weight>0 && entry.element && entry.element.TryGetComponent<ResourceNode>(out var node))
+                found.Add(ResourceName(node));
         resources[key] = found;
         return found;
     }
@@ -99,14 +116,19 @@ internal static class Guild
         c.LastBoardDay = day;
         foreach (var kind in new[]{Work.Procurement, Work.Survey, Work.Bounty, Work.Courier, Work.Escort})
         {
-            if (c.Jobs.Any(j => j.Stage == Stage.Offered && j.Work == kind && !j.Funded)) continue;
+            if (c.CurrentJobs.Any(j => j.Stage == Stage.Offered && j.Work == kind && !j.Funded)) continue;
             if (kind is Work.Courier or Work.Escort && targets.Length == 0) continue;
-            var supplies = Goods.Where(g => kind != Work.Procurement || RegionsFor(kind,g).Any()).ToArray();
-            if (supplies.Length == 0) continue;
-            string item = supplies[Random.Range(0,supplies.Length)];
-            var destinations = kind == Work.Procurement ? RegionsFor(kind,item).ToArray() : tiles;
+            string item=null;
+            var destinations=tiles;
+            if (kind==Work.Procurement)
+            {
+                var supplies=Goods.Where(g=>tiles.Any(t=>Supplies(t).Contains(g))).ToArray();
+                if (supplies.Length==0) continue;
+                item=supplies[Random.Range(0,supplies.Length)];
+                destinations=tiles.Where(t=>Supplies(t).Contains(item)).ToArray();
+            }
             if (kind==Work.Survey && c.Standing.Rank==GuildRank.Beginner &&
-                c.Jobs.Count(j=>j.Stage==Stage.Offered && !j.Funded && j.Reserved==null && GuildRanks.Requirement(j)==GuildRank.Beginner)<2)
+                c.CurrentJobs.Count(j=>j.Stage==Stage.Offered && !j.Funded && j.Reserved==null && GuildRanks.Requirement(j)==GuildRank.Beginner)<2)
             {
                 var nearby=tiles.Where(t=>Math.Abs(t.position.x)+Math.Abs(t.position.y)<=3).ToArray();
                 if (nearby.Length>0) destinations=nearby;
@@ -147,7 +169,10 @@ internal static class Guild
         if (c?.Representative == null || count < 1 || count > 99 || gold <= 0 || Bag.gold < gold) return "Check the quantity, reward, and your purse.";
         if (work == Work.Rescue || !Goods.Contains(item) || work != Work.Courier && !RegionsFor(work,item).Contains(tile)) return "Choose an available contract and region.";
         if (c.BlockedTargets.Contains(recipient)) return "The charter excludes this resident as a quest target. Choose another beneficiary.";
-        if (work is Work.Courier or Work.Escort && (!Actor(recipient) || recipient == c.Representative)) return "Choose an eligible named recipient.";
+        if (recipient==PlayerId ? work is Work.Courier or Work.Escort : !Actor(recipient) || recipient==c.Representative)
+            return "Choose an eligible recipient.";
+        if (reserve!=null && (!c.Members.Contains(reserve) || !Actor(reserve) || reserve==c.Representative))
+            return "Choose an enrolled adventurer or leave this request open.";
         if (work is Work.Escort or Work.Courier && reserve == recipient) return "Choose an adventurer other than the recipient.";
         if (prize != null && (!Bag.ContainsItem(prize) || Player.Instance.IsItemEquipped(prize))) return "The bonus item is unavailable.";
         var j = Offer(work,tile,item,work == Work.Procurement ? count : 1,gold,PlayerId,recipient);
@@ -271,7 +296,7 @@ internal static class Guild
         {
             j.Progress = 1; j.Stage = Stage.Returning;
             speaker.AddThingThatHappened(Player.Instance.playerName + " delivered the guild parcel to me.");
-            GuildWindow.RecordAction($"{j.WorkerName} delivered the parcel from {j.ClientName} to {j.RecipientName}.",j);
+            Event(j,$"{j.WorkerName} delivered the parcel from {j.ClientName} to {j.RecipientName}.",true);
             return "Parcel delivered. Report to the representative.";
         }
         if (!AtCounter(speaker)) return "Speak to the guild representative to turn this in.";
@@ -301,8 +326,10 @@ internal static class Guild
             Bag.gold += j.Payout;
         }
         j.Paid = true;
+        if (j.Named) charter.PendingRewards?.Add(j);
         j.Remaining = j.Work == Work.Procurement && (j.Funded || j.Beneficiary != GuildId) ? j.Quantity : 0;
         j.Stage = j.Remaining > 0 ? Stage.Delivered : Stage.Closed;
+        if (j.Stage==Stage.Closed) j.Cargo.Clear();
         string standing="";
         if (j.Worker==PlayerId)
         {
@@ -314,14 +341,15 @@ internal static class Guild
             (j.Prize == null ? "." : $" and {j.PrizeName}.")+standing, true);
         var rep = Actor(GuildStore.Current.Representative);
         if (rep && Key(rep) != j.Issuer) rep.AddThingThatHappened(j.LastReport);
-        if (j.Stage == Stage.Delivered && !j.Funded) Collect(j);
         if (j.Worker==PlayerId) GuildApi.Completed(j,charter,previous);
+        if (j.Stage == Stage.Delivered && !j.Funded) Collect(j);
         return j.LastReport;
     }
     internal static string Collect(Contract j)
     {
         if (j.Stage != Stage.Delivered || j.Remaining <= 0) return "Nothing to collect.";
-        var bag = j.Beneficiary == PlayerId ? Bag : Actor(j.Beneficiary)?.GetComponent<WorldInventory>()?.inventory;
+        var recipient=Actor(j.Beneficiary);
+        var bag = j.Beneficiary == PlayerId ? Bag : recipient?.GetComponent<WorldInventory>()?.inventory;
         if (bag == null) return "The recipient is unavailable.";
         int before = j.Remaining;
         while (j.Remaining > 0)
@@ -331,12 +359,16 @@ internal static class Guild
             if (j.Beneficiary != PlayerId && PartyBridge.Pay != null)
             {
                 packed ??= Pack(ItemLibrary.GetItemByName(j.Item,true));
-                if (!PartyBridge.Pay(Actor(j.Beneficiary),j.Id+"/delivery/"+index,0,packed)) break;
+                if (!PartyBridge.TryPay(recipient,j.Id+"/delivery/"+index,0,packed)) break;
             }
             else if (!(packed != null ? Grant(bag,packed) : bag.TryAddItem(ItemLibrary.GetItemByName(j.Item,true)))) break;
             j.Remaining--;
         }
-        if (j.Remaining == 0) j.Stage = Stage.Closed;
+        if (j.Remaining==0)
+        {
+            j.Stage=Stage.Closed;
+            j.Cargo.Clear();
+        }
         if (j.Remaining < before) GuildWindow.RecordAction($"The guild released {before-j.Remaining} × {j.Item} to {j.RecipientName}." +
             (j.Remaining == 0 ? "" : $" {j.Remaining} still await collection."),j);
         return j.Remaining == 0 ? "Delivery received by " + j.RecipientName + "." : $"{j.Remaining} still at the counter.";

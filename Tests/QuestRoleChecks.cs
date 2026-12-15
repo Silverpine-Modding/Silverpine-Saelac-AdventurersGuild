@@ -57,6 +57,8 @@ internal static class QuestRoleChecks
         var bonus=ItemLibrary.GetItemByName("Lavender",true);
         Runner.Verify(Guild.Bag.TryAddItem(bonus),"Refund fixture adds a physical bonus");
         int jobs=c.Jobs.Count;
+        Guild.Post(Work.Courier,null,"Lavender",1,30,w,"custom:Retired",bonus);
+        Runner.Verify(c.Jobs.Count==jobs && Guild.Bag.gold==200 && Guild.Bag.ContainsItem(bonus),"A stale adventurer reservation leaves the full escrow with the player");
         Guild.Post(Work.Courier,null,"Lavender",1,30,a,null,bonus);
         Runner.Verify(c.Jobs.Count==jobs && Guild.Bag.gold==200 && Guild.Bag.ContainsItem(bonus),"A stale or direct commission for a blocked target cannot debit escrow");
         Guild.Post(Work.Courier,null,"Lavender",1,30,w,null,bonus);

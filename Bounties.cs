@@ -30,9 +30,10 @@ internal static class Bounties
     internal static BountyMark Find(string id) => BountyMark.Live.Find(m=>m.ContractId==id);
     internal static void ReleaseFinished(Charter c)
     {
-        foreach (var mark in BountyMark.Live.ToArray())
+        for (int i=BountyMark.Live.Count-1;i>=0;i--)
         {
-            var job=c.Jobs.Find(j=>j.Id==mark.ContractId);
+            var mark=BountyMark.Live[i];
+            var job=c.CurrentJobs.Find(j=>j.Id==mark.ContractId);
             if (job?.Open==true && job.Stage!=Stage.Returning) continue;
             // Let the native death sequence finish and award its ordinary drops.
             if (mark.GetComponent<Damagable>().HP>0) UnityEngine.Object.Destroy(mark.gameObject);
@@ -49,8 +50,7 @@ internal static class Bounties
         var player = Player.Instance.transform.GetVector2IntPosition();
         var tile = new Vector2Int(job.X,job.Y);
         if (DungeonGenerationManager.Instance.GetPositionWorldTile(player)?.position != tile) return;
-        var spots = Expeditions.Spaces(player,tile,9).Where(p => (p-player).sqrMagnitude >= 9 &&
-            Turfs.IsValidTurf(p) && !Turfs.TryGetTurfComponent<Enemy>(p,out _)).ToList();
+        var spots = Expeditions.Spaces(player,tile,9).Where(p => (p-player).sqrMagnitude >= 9 && Turfs.IsValidTurf(p)).ToList();
         if (spots.Count == 0) return;
         var cell = spots[UnityEngine.Random.Range(0,spots.Count)];
         var target = UnityEngine.Object.Instantiate(prefab,new Vector3(cell.x,cell.y,prefab.transform.position.z),prefab.transform.rotation);

@@ -40,6 +40,9 @@ internal static class BoardChecks
         var art=Traverse.Create(win).Field("art").GetValue<GuildBoardArt>();
         Runner.Verify(art.Wood && art.Paper,"Board uses Silverpine wood and letter artwork");
         var cards=win.GetComponentsInChildren<TextMeshProUGUI>();
+        var category=cards.Single(t=>t.text=="BOUNTY");
+        Runner.Verify(category.textInfo.lineCount==1 && category.rectTransform.rect.width>=category.preferredWidth,
+            "A long enchanted reward leaves the entire bounty heading on one line");
         Runner.Verify(Notice(job).Contains(job.PrizeName) && cards.Any(t=>t.text.Contains("from any source")) && cards.Any(t=>t.text.Contains("wanted cultist")),
             "Notices explain the gathering area and name the bounty target");
         var supply=c.Jobs.Single(j=>j.Work==Work.Procurement);
@@ -74,6 +77,9 @@ internal static class BoardChecks
         yield return Capture(win);
         Button("Post").onClick.Invoke();
         var location=Traverse.Create(win).Field("region").GetValue<WorldTile>();
+        var good=Traverse.Create(win).Field("item").GetValue<string>();
+        Runner.Verify(location!=null && Guild.RegionsFor(Work.Procurement,good).Contains(location),
+            "The initial supply draft chooses an item and area available in the current season");
         Button(location.GetDisplayName()).onClick.Invoke();
         var areas=win.transform.Find("Choose Gathering area");
         var search=areas.GetComponentInChildren<TMP_InputField>();
@@ -90,7 +96,7 @@ internal static class BoardChecks
         Runner.Verify(!Traverse.Create(win).Field("picking").GetValue<bool>() && Traverse.Create(win).Field("kind").GetValue<Work>()==Work.Courier,
             "Choosing the filtered result resumes the posting draft");
         var worker=c.Members.Single();
-        var recipient=Guild.People.First(n=>Guild.Key(n)!=worker && n!=rep);
+        var recipient=Guild.People.First(n=>Guild.Key(n)!=worker && n!=rep && !c.BlockedTargets.Contains(Guild.Key(n)));
         Button(Guild.Name(Traverse.Create(win).Field("recipient").GetValue<string>())).onClick.Invoke();
         win.transform.Find("Choose Beneficiary").GetComponentsInChildren<Button>().Single(b=>b.name==recipient.GetFinalName()).onClick.Invoke();
         Button("Any available adventurer").onClick.Invoke();
@@ -170,6 +176,8 @@ internal static class BoardChecks
         Runner.Verify(Targets().Length==1,"Regenerated wilderness produces one replacement target");
         var quarry=Targets()[0].GetComponent<Enemy>();
         var unrelated=Object.Instantiate(SerializationManager.GetPrefabFromName(job.TargetPrefab),quarry.transform.position+Vector3.right,Quaternion.identity).GetComponent<Enemy>();
+        // This decoy is destroyed in the same frame, before its registrar's Start.
+        unrelated.GetComponent<TurfRegistrar>().preventRegistration=true;
         Expeditions.Kill(null,true,unrelated);
         Runner.Verify(job.Stage==Stage.Active,"An unmarked cultist cannot satisfy the bounty");
         Object.DestroyImmediate(unrelated.gameObject);
@@ -197,6 +205,8 @@ internal static class BoardChecks
             !recipient.sleeping && !Expeditions.Assigned(Guild.Actor(worker)),
             "Courier wakes the moved recipient, hands over the parcel in person and receives one payout while the player is away");
         map.EnterWorldTile(Vector2Int.zero,new Vector2Int(12,1));
+        // Silverpine refreshes the combat flag on the next turn after leaving the fight.
+        if (player.inCombat) yield return Turn();
         rep=Guild.Actor(GuildStore.Current.Representative);
         player.Teleport(PathfindingEntity.FindFreeTurfsAroundPosition(rep.transform.GetVector2IntPosition()).First());
         int purseBeforeBounty=Guild.Bag.gold;
@@ -221,7 +231,7 @@ internal static class BoardChecks
             "Player turns in goods for the resident and receives guild pay while excess cargo stays at the counter");
         destination.maxItems=System.Math.Max(capacity,destination.items.Count+supply.Remaining);
         Guild.Collect(supply); Guild.Collect(supply); Guild.PlayerAction(supply,rep);
-        Runner.Verify(supply.Stage==Stage.Closed && Guild.Bag.gold==gold+supply.Gold && destination.items.Count(it=>it.name==supply.Item)==received+supply.Quantity,
+        Runner.Verify(supply.Stage==Stage.Closed && supply.Cargo.Count==0 && Guild.Bag.gold==gold+supply.Gold && destination.items.Count(it=>it.name==supply.Item)==received+supply.Quantity,
             "Resident receives the rest of the order once");
         var address=requester.transform.GetVector2IntPosition();
         var requesterTile=map.GetPositionWorldTile(address).position;

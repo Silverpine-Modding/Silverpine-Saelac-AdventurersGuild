@@ -1,13 +1,12 @@
-# Adventurers’ Guild 1.7.0
+# Adventurers’ Guild 1.7.1
 
 Appoint a guild representative, post gold-backed commissions, and take requests from named residents. Enrolled adventurers sign in person and travel to their assignments. Companion Party adds personal rewards and combat on loaded tiles.
 
-- Climb the Silverpine branch ranks described by Thena. Harder contracts earn more merit and require a higher rank to sign. The Journal tracks your standing and the receptionist recognizes promotions at payout.
-- Older worlds receive merit for recorded player completions. Already signed assignments retain their original objectives and pay.
-- Skills mods can read player standing, add gold or merit to a player's signed contract, and respond to acceptance, payout and promotion through the public `GuildApi`. See the integration example in the README.
-
-- Open **Charter**, search for a resident, and toggle **Quest giver** and **Quest target** independently. Acacia starts excluded from both roles in new and existing worlds. Each save remembers your choices.
-- The board and player commissions respect target exclusions for beneficiaries, parcel recipients and escort travelers. Enrolled adventurers can still take work. The guild arranges assistance privately if an adventurer excluded as a target needs rescuing.
-- Blocking a role withdraws conflicting unsigned notices. The guild returns its own posting fees to the treasury. Player commissions hold their deposits for collection in the journal. Signed jobs and their rewards remain available.
+- The guild processes open work separately from the historical ledger. The Journal displays twelve records per page, and completed deliveries release stored cargo data. Existing saves retain the full contract history.
+- After loading a world, Companion Party checks previous reward receipts once. The guild retries undelivered rewards every in-game hour.
+- The supply picker offers goods available this season. Commissioned searches stay in the selected biome and hunts stay on the posted tile. The guild checks the recipient and reserved adventurer again before taking a deposit.
+- Players keep their earned reward if a parcel recipient disappears after delivery or a rescued adventurer later fails the original assignment. The guild arranges assistance when a rescue falls through so the stranded adventurer can resume work.
+- A failed Companion Party transfer leaves the undelivered goods at the counter for collection.
+- Residents prioritize current assignments in conversation, and the Journal updates its instructions after delivery and escort handoffs.
 
 Requires Silverpine with BepInEx 5 and Silverpine Modding Tools 1.13.0 or later. Extract the release ZIP into the game directory or place the standalone DLL in `BepInEx/plugins/AdventurersGuild/`. [Modding Tools releases](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases/latest)

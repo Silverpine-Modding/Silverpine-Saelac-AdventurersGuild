@@ -64,9 +64,13 @@ public static class GuildApi
         charter.Treasury-=j.SkillGold;
     }
 
-    internal static void Accepted(Contract j,Charter charter) => Notify(PlayerAccepted,new GuildQuest(j,charter));
+    internal static void Accepted(Contract j,Charter charter)
+    {
+        if (PlayerAccepted!=null) Notify(PlayerAccepted,new GuildQuest(j,charter));
+    }
     internal static void Completed(Contract j,Charter charter,GuildRank previous)
     {
+        if (PlayerCompleted==null && PlayerPromoted==null) return;
         var receipt=new GuildQuest(j,charter);
         Notify(PlayerCompleted,receipt);
         if (receipt.Standing.Rank>previous) Notify(PlayerPromoted,receipt);

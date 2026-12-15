@@ -11,7 +11,7 @@ using UnityEngine;
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("AdventurersGuild.Checks")]
 namespace AdventurersGuild;
 
-[BepInPlugin(Id,"Adventurers’ Guild","1.7.0")]
+[BepInPlugin(Id,"Adventurers’ Guild","1.7.1")]
 [BepInDependency("Saelac.Silverpine.ModdingTools","1.13.0")]
 [BepInDependency(PartyBridge.Id,BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BaseUnityPlugin
@@ -46,23 +46,40 @@ public sealed class Plugin : BaseUnityPlugin
             j.Worker == Guild.PlayerId && j.Stage == Stage.Active && j.Work == Work.Courier && j.Beneficiary == key) == true;
     }
 
-    internal static IEnumerable<Contract> RequestsBy(Charter c,string key) => c.Jobs.Where(j => j.Issuer == key).Reverse();
+    internal static IEnumerable<Contract> RequestsBy(Charter c,string key)
+    {
+        for (int i=c.Jobs.Count-1;i>=0;i--)
+            if (c.Jobs[i].Issuer==key) yield return c.Jobs[i];
+    }
+
+    private static IEnumerable<Contract> Assignments(Charter c,string key)
+    {
+        // A long expedition must still be in the worker's prompt after newer notices close.
+        var recent=new List<Contract>(4);
+        for (int i=c.Jobs.Count-1;i>=0;i--)
+        {
+            var j=c.Jobs[i];
+            if (j.Issuer==key || j.Stage==Stage.Offered || j.Stage==Stage.Cancelled) continue;
+            if (j.Worker!=key && j.Patient!=key && !(j.Beneficiary==key && (j.Paid || j.Work==Work.Courier && j.Progress>0))) continue;
+            if (j.Open) yield return j;
+            else if (recent.Count<4) recent.Add(j);
+        }
+        foreach (var job in recent) yield return job;
+    }
 
     internal static string Brief(NeuralNPC n,string text)
     {
         var c = GuildStore.Current;
         if (!n || c == null) return text;
         var k = Guild.Key(n);
-        var lines = c.Jobs.AsEnumerable().Reverse().Where(j => j.Issuer != k && j.Stage != Stage.Offered &&
-            (j.Worker == k || j.Patient == k || j.Beneficiary == k && (j.Paid || j.Work == Work.Courier && j.Progress > 0))).Take(4)
+        var lines = Assignments(c,k).Take(4)
             .Select(j => $"{j.Title}. Commissioned by {j.ClientName} for {j.RecipientName}. Assigned to {j.WorkerName} for {j.Payout} gold. " +
                 (j.Worker == k ? $"Assignment: {j.Stage}. Progress {j.Progress}/{j.Quantity}. " + string.Join(" ",j.Events.Skip(Math.Max(0,j.Events.Count-3))) :
                 j.Patient == k ? "My status: " + j.Stage : j.LastReport));
-        var requests = RequestsBy(c,k);
-        var recent = requests.Where(j => !j.Open && j.Stage != Stage.Offered).Take(2);
-        var known = requests.Where(j => j.Open || j.Stage == Stage.Offered).Concat(recent);
+        var recent = RequestsBy(c,k).Where(j => !j.Open && j.Stage != Stage.Offered).Take(2);
+        var known = c.CurrentJobs.Where(j=>j.Issuer==k && (j.Open || j.Stage==Stage.Offered)).Reverse().Concat(recent);
         var add = string.Join("\n",known.Select(j => j.RequestAccount()).Concat(lines));
-        var application = c.Jobs.Find(j => j.Stage == Stage.Offered && j.Applicant == k);
+        var application = c.CurrentJobs.Find(j => j.Stage == Stage.Offered && j.Applicant == k);
         if (application != null) add += "\nI am walking to the guild representative to ask for “" + application.Title + "”. The notice is still open.";
         if (k == c.Representative) add = GuildLedger.Brief(n,c) + "\n" + add;
         return add.Length == 0 ? text : text + "\n" + add;
@@ -90,18 +107,22 @@ internal static class GuildClock
 [HarmonyPatch(typeof(MainMenuUI),"Start")]
 internal static class MenuStart
 {
-    static void Postfix() { GuildStore.Register(); Expeditions.Reset(); }
+    static void Postfix() { GuildStore.Register(); Guild.ResetWorld(); Expeditions.Reset(); }
 }
 [HarmonyPatch(typeof(SerializationManager),nameof(SerializationManager.Load))]
 internal static class LoadStart
 {
-    static void Prefix() { GuildWindow.CloseActive(); GuildStore.Register(); GuildStore.Instance = null; Expeditions.Reset(); }
+    static void Prefix() { GuildWindow.CloseActive(); GuildStore.Register(); GuildStore.Instance = null; Guild.ResetWorld(); Expeditions.Reset(); }
 }
 [HarmonyPatch(typeof(DungeonGenerationManager),nameof(DungeonGenerationManager.EnterWorldTile))]
 internal static class TileArrival
 {
     static void Prefix(out System.Collections.Generic.HashSet<string> __state) => __state = Expeditions.TravellingEscorts();
-    static void Postfix(System.Collections.Generic.HashSet<string> __state) => Expeditions.PlaceAll(true,__state);
+    static void Postfix(System.Collections.Generic.HashSet<string> __state)
+    {
+        Expeditions.ClearResources();
+        Expeditions.PlaceAll(true,__state);
+    }
 }
 
 // Guild jobs own movement while this exact override is on top. A jail, meeting,
@@ -164,10 +185,11 @@ internal static class DamageStep
 [HarmonyPatch(typeof(Damagable),nameof(Damagable.Kill))]
 internal static class BountyDeath
 {
+    private static readonly AccessTools.FieldRef<Enemy,bool> Passive = AccessTools.FieldRefAccess<Enemy,bool>("passive");
     static void Postfix(Damagable __instance)
     {
         var source = DamageStep.Dealing;
-        if (!source || !__instance.TryGetComponent<Enemy>(out var e) || Traverse.Create(e).Field("passive").GetValue<bool>()) return;
+        if (!source || !__instance.TryGetComponent<Enemy>(out var e) || Passive(e)) return;
         Expeditions.Kill(source.GetComponent<NeuralNPC>(),source == Player.Instance.gameObject,e);
     }
 }
@@ -184,7 +206,7 @@ internal static class GuildHarvest
         var c=GuildStore.Current;
         if (c==null || !Guild.Ready || !neuralNPC) return;
         var key=Guild.Key(neuralNPC);
-        var job=c.Jobs.Find(j=>j.Stage==Stage.Active && j.Work==Work.Procurement && j.Worker==key && j.Item==___itemName && Guild.InRegion(j));
+        var job=c.CurrentJobs.Find(j=>j.Stage==Stage.Active && j.Work==Work.Procurement && j.Worker==key && j.Item==___itemName && Guild.InRegion(j));
         if (job==null || DungeonGenerationManager.Instance.GetPositionWorldTile(__instance.transform.GetVector2IntPosition())?.position!=new Vector2Int(job.X,job.Y)) return;
         var bag=neuralNPC.GetComponent<WorldInventory>().inventory;
         __state=(job,bag,new HashSet<Item>(bag.items));

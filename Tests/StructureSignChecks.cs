@@ -19,6 +19,7 @@ internal static class StructureSignChecks
         var records = (IList)AccessTools.Field(fileType, "objects").GetValue(file);
         var prefab = SerializationManager.GetPrefabFromName("prefab_furniture_sign");
         var source = Object.Instantiate(prefab, Player.Instance.transform.position, Quaternion.identity).GetComponent<Sign>();
+        source.GetComponent<TurfRegistrar>().preventRegistration=true;
         var cells = PathfindingEntity.FindFreeTurfsAroundPosition3x3(Player.Instance.transform.GetVector2IntPosition()).Distinct().Take(4).ToList();
         Runner.Verify(cells.Count == 4, "Four destination cells for the local structure import");
         var remoteTile = Guild.Regions.OrderBy(tile => tile.position.sqrMagnitude).First();
@@ -48,10 +49,21 @@ internal static class StructureSignChecks
 
         string path = Path.Combine(Application.persistentDataPath, "custom structures", "Guild Sign Test.json");
         File.WriteAllText(path, StringSerializationAPI.Serialize(fileType, file));
-        AccessTools.Method(transfer, "ImportSelected").Invoke(null, new object[] { new[] { path } });
+        var reviewType=AccessTools.TypeByName("StructureHandler.StructureReview");
+        var review=Activator.CreateInstance(reviewType);
+        var resolve=AccessTools.Method(AccessTools.TypeByName("StructureHandler.Plugin"),"ResolvePrefab");
+        Func<string,bool> exists=name=>(GameObject)resolve.Invoke(null,new object[]{name});
+        var parsed=AccessTools.Method(transfer,"ReadFile").Invoke(null,new object[]{path});
+        AccessTools.Method(reviewType,"Add").Invoke(review,new object[]{path,parsed,exists});
+        AccessTools.Method(reviewType,"Finish").Invoke(review,null);
+        AccessTools.Method(transfer,"ValidateReview").Invoke(null,new[]{review});
+        var epoch=AccessTools.Property(AccessTools.TypeByName("StructureHandler.StructureSaveState"),"SaveEpoch").GetValue(null);
+        AccessTools.Method(transfer,"ImportReviewed").Invoke(null,new[]{review,epoch});
         var marketArt = SerializationManager.GetPrefabFromName("prefab_furniture_board_bulletin").GetComponent<SpriteRenderer>().sprite;
         var signArt = prefab.GetComponent<SpriteRenderer>().sprite;
         Sign At(int i) => Turfs.GetTurfComponent<Sign>(cells[i]);
+        float localDeadline=Time.realtimeSinceStartup+10;
+        while (!At(0) && Time.realtimeSinceStartup<localDeadline) yield return null;
         for (int i = 0; i < cases.Length - 1; i++)
         {
             var sign = At(i);

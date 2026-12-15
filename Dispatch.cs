@@ -28,7 +28,8 @@ internal static partial class Expeditions
     internal static void Dispatch(Charter c)
     {
         if (Guild.Now < c.NextDispatch || c.Representative == null) return;
-        var offers = c.Jobs.Where(j => j.Stage == Stage.Offered).ToArray();
+        var offers = c.CurrentJobs.FindAll(j => j.Stage == Stage.Offered);
+        if (offers.Count==0) { c.NextDispatch=Guild.Now+12; return; }
         bool Protect(Contract j) => !j.Funded && j.Work != Work.Rescue && j.Reserved == null;
         int choices = offers.Count(j => Protect(j) && Guild.Eligible(j,Guild.PlayerId));
         bool Available(Contract j) => !Protect(j) || choices > 2 || c.Standing.Rank<GuildRanks.Requirement(j);
@@ -63,7 +64,7 @@ internal static partial class Expeditions
         }
         if (c.Roster != Roster.Named && Guild.Now >= c.NextSimulatedClaim)
         {
-            var hire = Hires.Select(s => "hire:" + s).FirstOrDefault(k => !c.Jobs.Any(j => j.Open && j.Worker == k));
+            var hire = Hires.Select(s => "hire:" + s).FirstOrDefault(k => !c.CurrentJobs.Any(j => j.Open && j.Worker == k));
             if (hire != null)
             {
                 var job = jobs.FirstOrDefault(j => j.Reserved == null && Guild.Eligible(j,hire) &&

@@ -10,28 +10,39 @@ internal static class GuildLedger
 
     internal static string Brief(NeuralNPC representative, Charter charter)
     {
-        var topics = representative.dialogElements.AsEnumerable().Reverse()
-            .TakeWhile(e => e.speakerType != SpeakerType.NewDialogMarker)
-            .Where(e => e.speakerType == SpeakerType.Player ||
-                e.speakerType == SpeakerType.System && e.contents.StartsWith(DeskHeading, StringComparison.Ordinal))
-            .Take(3).ToArray();
-        var records = charter.Jobs.AsEnumerable().Reverse()
-            .Select(j => (Job: j, Topic: TopicRank(topics, j)))
-            .OrderBy(r => r.Topic)
-            .ThenByDescending(r => r.Job.Open && r.Job.Worker == Guild.PlayerId)
-            .ThenByDescending(r => r.Job.Open || r.Job.Work == Work.Rescue && r.Job.Stage == Stage.Offered)
-            .ThenByDescending(r => r.Job.Stage == Stage.Offered)
-            .Take(6).Select(r => r.Job);
+        var topics = new List<NeuralNPC.DialogElement>(3);
+        for (int i=representative.dialogElements.Count-1;i>=0 && topics.Count<3;i--)
+        {
+            var e=representative.dialogElements[i];
+            if (e.speakerType==SpeakerType.NewDialogMarker) break;
+            if (string.IsNullOrEmpty(e.contents)) continue;
+            if (e.speakerType==SpeakerType.Player || e.speakerType==SpeakerType.System && e.contents.StartsWith(DeskHeading,StringComparison.Ordinal))
+                topics.Add(e);
+        }
+        // Keep just the six best matches, with the most recent first for equal scores.
+        var records=new List<(Contract Job,int Score)>(7);
+        for (int i=charter.Jobs.Count-1;i>=0;i--)
+        {
+            var j=charter.Jobs[i];
+            int priority=j.Open && j.Worker==Guild.PlayerId ? 0 :
+                j.Open || j.Work==Work.Rescue && j.Stage==Stage.Offered ? 1 : j.Stage==Stage.Offered ? 2 : 3;
+            int score=4*TopicRank(topics,j)+priority;
+            int index=records.Count;
+            while (index>0 && records[index-1].Score>score) index--;
+            if (index>=6) continue;
+            records.Insert(index,(j,score));
+            if (records.Count>6) records.RemoveAt(6);
+        }
         return "You are the Adventurers’ Guild representative. You know the people and assignments described in the guild ledger through your work, even if you have never met them. Answer guild questions from these records.\n" +
             "Silverpine is a branch of the Thalassar Adventuring Guild. Beginners take easy jobs such as gathering and hunting weak monsters. Intermediate members can take more dangerous work. Veterans can sign the hardest public contracts. You handle promotions when completed work is paid. Under this charter joining is free, posters deposit the promised reward, and the player may sign multiple contracts. The player's standing is "+charter.Standing.Summary+".\n"+
-            Describe(charter, records);
+            Describe(charter, records.Select(r=>r.Job));
     }
 
     private static string Heading(Contract j) => $"“{j.Title}”. Posted by {j.ClientName} for {j.RecipientName}.";
 
-    private static int TopicRank(NeuralNPC.DialogElement[] topics, Contract j)
+    private static int TopicRank(List<NeuralNPC.DialogElement> topics, Contract j)
     {
-        for (int i = 0; i < topics.Length; i++)
+        for (int i = 0; i < topics.Count; i++)
         {
             var topic = topics[i];
             if (topic.speakerType == SpeakerType.System)
@@ -44,7 +55,7 @@ internal static class GuildLedger
                 if (ContainsTerm(topic.contents, GuildWindow.WorkName(j.Work))) return 2 * i + 1;
             }
         }
-        return int.MaxValue;
+        return 2*topics.Count;
     }
 
     private static bool Mentions(string text, Contract j) =>

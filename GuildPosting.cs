@@ -32,7 +32,10 @@ public sealed partial class GuildWindow
         Field(form,"Objective",WorkName(kind),()=>Pick("Objective",Objectives,WorkName,kind,v=>kind=v));
         if (kind==Work.Procurement)
         {
-            Field(form,"Supply",item,()=>Pick("Supply",Guild.Goods,s=>s,item,v=>item=v));
+            var seasonal=Guild.Goods.Where(g=>Guild.RegionsFor(Work.Procurement,g).Any()).ToArray();
+            if (seasonal.Length==0) { art.Label(form,"No supplies can be gathered this season.",18,Faded); return; }
+            if (!seasonal.Contains(item)) item=seasonal[0];
+            Field(form,"Supply",item,()=>Pick("Supply",seasonal,s=>s,item,v=>item=v));
             Numeric(form,"Quantity",quantity,2,v=>quantity=v);
         }
         if (kind==Work.Courier)
@@ -51,7 +54,7 @@ public sealed partial class GuildWindow
             if (kind==Work.Procurement) art.Label(form,"This region can yield the requested supply this season. A named adventurer who takes the job will report their search tile.",16,Faded);
         }
         var recipients=Guild.People.OrderBy(n=>n.GetFinalName()).Select(Guild.Key)
-            .Where(k=>k!=c.Representative && !c.BlockedTargets.Contains(k)).ToList();
+            .Where(k=>k!="npc:None" && k!=c.Representative && !c.BlockedTargets.Contains(k)).ToList();
         if (kind is not (Work.Escort or Work.Courier)) recipients.Insert(0,Guild.PlayerId);
         if (!recipients.Contains(recipient)) recipient=recipients.FirstOrDefault();
         if (recipient==null) {art.Label(form,"There is no eligible recipient for this request.",18,Faded); return;}
@@ -109,7 +112,7 @@ public sealed partial class GuildWindow
         var button=art.Button(row,value,open,Walnut,38);
         Size((RectTransform)button.transform,grow:true,height:38);
         var t=button.GetComponentInChildren<TextMeshProUGUI>();
-        t.alignment=TextAlignmentOptions.MidlineLeft; Fill(t.rectTransform,15,0,45,0);
+        t.alignment=TextAlignmentOptions.MidlineLeft; Fill(t.rectTransform,15,0,90,0);
         var search=art.Label((RectTransform)button.transform,"Choose…",15,Brass); Fill(search.rectTransform,0,0,14,0); search.alignment=TextAlignmentOptions.MidlineRight;
     }
     private bool DismissPicker()
@@ -138,37 +141,40 @@ public sealed partial class GuildWindow
         var (choices,rows)=Scroller(list);
         var names=values.Select(label).ToArray();
         int limit=40;
-        string query="";
+        string[] words=Array.Empty<string>();
+        string coordinates=null;
+        int first=-1;
         void Select(int i) { choose(values[i]); DismissPicker(); message=""; Draw(true); }
         void Results()
         {
             Clear(rows);
-            var matches=Enumerable.Range(0,names.Length).Where(i=>Matches(names[i],query)).ToArray();
-            foreach (var i in matches.Take(limit))
+            first=-1;
+            int shown=0;
+            for (int index=0;index<names.Length;index++)
             {
+                int i=index;
+                if (coordinates!=null ? !names[i].EndsWith(coordinates,StringComparison.Ordinal) :
+                    !words.All(word=>names[i].IndexOf(word,StringComparison.OrdinalIgnoreCase)>=0)) continue;
+                if (first<0) first=i;
+                if (shown++==limit) break;
                 bool selected=EqualityComparer<T>.Default.Equals(values[i],current);
                 art.Button(rows,names[i],()=>Select(i),selected ? Green : Walnut,38);
             }
-            if (matches.Length==0) art.Label(rows,"No matches. Try a different search.",18,Ink);
-            if (matches.Length>limit) art.Button(rows,"Show more matches",()=>{limit+=40; Results();},Green);
+            if (first<0) art.Label(rows,"No matches. Try a different search.",18,Ink);
+            if (shown>limit) art.Button(rows,"Show more matches",()=>{limit+=40; Results();},Green);
             LayoutRebuilder.ForceRebuildLayoutImmediate(rows);
         }
         var input=art.Input(paper,"","Search "+title.ToLowerInvariant()+"…",s=>{
-            query=s; limit=40; Results(); choices.verticalNormalizedPosition=1;
+            words=s.Trim().Trim('(',')').Split(new[]{' ',','},StringSplitOptions.RemoveEmptyEntries);
+            coordinates=words.Length==2 && int.TryParse(words[0],out int x) && int.TryParse(words[1],out int y)
+                ? $"({x}, {y})" : null;
+            limit=40; Results(); choices.verticalNormalizedPosition=1;
         });
         Position((RectTransform)input.transform,32,83,596,40);
         Results(); choices.verticalNormalizedPosition=1;
         input.onSubmit.AddListener(s=>{
-            int first=Array.FindIndex(names,name=>Matches(name,s));
             if (!input.wasCanceled && first>=0 && picking) Select(first);
         });
         input.Select(); input.ActivateInputField();
-    }
-    private static bool Matches(string label,string query)
-    {
-        var words=query.Trim().Trim('(',')').Split(new[]{' ',','},StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length==2 && int.TryParse(words[0],out int x) && int.TryParse(words[1],out int y))
-            return label.EndsWith($"({x}, {y})",StringComparison.OrdinalIgnoreCase);
-        return words.All(word=>label.IndexOf(word,StringComparison.OrdinalIgnoreCase)>=0);
     }
 }

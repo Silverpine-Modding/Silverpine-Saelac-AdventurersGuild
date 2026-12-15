@@ -22,6 +22,8 @@ public sealed partial class GuildWindow : ModToolBehaviour
     private WorldTile region;
     private Item bonus;
     private int price, count;
+    private const int PageSize=12;
+    private int journalPage;
     private Work kind;
     private GuildBoardArt art;
     private RectTransform panel, tabs, body, content, picker;
@@ -138,7 +140,7 @@ public sealed partial class GuildWindow : ModToolBehaviour
         foreach (string page in new[]{"Board","Journal","Post","Charter","Field"})
         {
             if (page=="Post" && !Desk || page=="Field" && (!speaker || Guild.AtCounter(speaker))) continue;
-            var button=art.Button(tabs,page,()=>{ tab=page; confirm=false; message=""; Draw(); },page==tab ? Green : Walnut);
+            var button=art.Button(tabs,page,()=>{ tab=page; journalPage=0; confirm=false; message=""; Draw(); },page==tab ? Green : Walnut);
             Position((RectTransform)button.transform,index++*146,0,136,38);
         }
         var c=GuildStore.Current;
@@ -203,6 +205,13 @@ public sealed partial class GuildWindow : ModToolBehaviour
         });
         empty.transform.SetAsLastSibling();
         var policy=c ?? new Charter();
+        var earnings=new Dictionary<string,long>();
+        foreach (var job in policy.Jobs)
+            if (job.Paid && job.Named)
+            {
+                earnings.TryGetValue(job.Worker,out var total);
+                earnings[job.Worker]=total+job.Gold;
+            }
         foreach (var npc in Guild.People.OrderBy(n=>n.GetFinalName()).ToArray())
         {
             var k=Guild.Key(npc);
@@ -212,7 +221,7 @@ public sealed partial class GuildWindow : ModToolBehaviour
             bool giverBlocked=policy.BlockedGivers.Contains(k), targetBlocked=policy.BlockedTargets.Contains(k);
             residents.Add((row.gameObject,npc.GetFinalName()+" "+role+(giverBlocked ? " blocked giver" : "")+(targetBlocked ? " blocked target" : "")));
             var controls=Node(row,"Resident"); Stack(controls,true,gap:14);
-            long earned=c?.Jobs.Where(j=>j.Paid && j.Worker==k).Sum(j=>(long)j.Gold) ?? 0;
+            earnings.TryGetValue(k,out var earned);
             Size(art.Label(controls,npc.GetFinalName()+(earned>0 ? $"   ·   {earned} gold earned" : ""),20,Ink).rectTransform,grow:true);
             if (c?.Representative==k) art.Label(controls,"Guild representative",17,Faded);
             else
@@ -250,13 +259,29 @@ public sealed partial class GuildWindow : ModToolBehaviour
     private void BoardPage(Charter c,bool journal)
     {
         if (journal) Note("Guild standing",c.Standing.Summary+"\nEarn merit by turning in contracts you complete for the guild. Harder assignments earn more.");
-        var jobs=c.Jobs.Where(j=>journal ? j.Worker==Guild.PlayerId || j.Funded || j.Paid : j.Open || j.Stage==Stage.Offered).Reverse().ToArray();
+        var jobs=journal ? c.Jobs.FindAll(j=>j.Worker==Guild.PlayerId || j.Funded || j.Paid) :
+            c.CurrentJobs.FindAll(j=>j.Open || j.Stage==Stage.Offered);
+        jobs.Reverse();
+        if (journal && jobs.Count>PageSize)
+        {
+            int last=(jobs.Count-1)/PageSize;
+            journalPage=Math.Min(journalPage,last);
+            void Page(int offset) { journalPage+=offset; Draw(); }
+            if (journalPage>0) Position((RectTransform)art.Button(tabs,"Newer",()=>Page(-1),Walnut).transform,765,0,105,38);
+            Position(art.Label(tabs,$"Page {journalPage+1} of {last+1}",16,Cream).rectTransform,888,0,134,38);
+            if (journalPage<last) Position((RectTransform)art.Button(tabs,"Older",()=>Page(1),Walnut).transform,1023,0,105,38);
+        }
+        else journalPage=0;
+        int start=journalPage*PageSize;
+        int end=journal ? Math.Min(start+PageSize,jobs.Count) : jobs.Count;
+        bool atCounter=Guild.AtCounter(speaker);
+        bool atDesk=sign || atCounter;
         if (!Desk && !journal && message.Length==0) status.text="Visit the representative or a guild sign to accept or commission work.";
-        if (jobs.Length==0) { Note(journal ? "Your journal is empty" : "No requests posted"); return; }
-        for (int i=0;i<jobs.Length;i+=2)
+        if (jobs.Count==0) { Note(journal ? "Your journal is empty" : "No requests posted"); return; }
+        for (int i=start;i<end;i+=2)
         {
             var row=Node(content,"Notices"); Stack(row,true,gap:14);
-            for (int slot=i;slot<Math.Min(i+2,jobs.Length);slot++)
+            for (int slot=i;slot<Math.Min(i+2,end);slot++)
             {
                 var j=jobs[slot]; var paper=art.Sheet(row,j.Title); Size(paper,560);
                 var tack=Node(paper,"Brass tack"); tack.gameObject.AddComponent<LayoutElement>().ignoreLayout=true;
@@ -264,9 +289,12 @@ public sealed partial class GuildWindow : ModToolBehaviour
                 var cap=Node(tack,"Head"); Fill(cap,1,1,2,2); Paint(cap,Brass);
                 var line=Node(paper,"Notice heading"); Stack(line,true,gap:10);
                 var kindLabel=art.Label(line,WorkName(j.Work).ToUpperInvariant(),14,Faded);
-                kindLabel.characterSpacing=8; Size(kindLabel.rectTransform,grow:true);
+                kindLabel.characterSpacing=8;
+                // Reserve the full category name even when a long item reward wraps.
+                Size(kindLabel.rectTransform,Mathf.Ceil(kindLabel.preferredWidth)+3,grow:true);
                 var reward=art.Label(line,$"{j.Payout} gold"+(j.Prize==null ? "" : " + "+j.PrizeName),18,Ink);
                 reward.fontStyle=FontStyles.Bold;
+                reward.alignment=TextAlignmentOptions.TopRight;
                 art.Label(paper,j.Title,23,Ink,true);
                 string grade=$"{GuildRanks.Requirement(j)} rank";
                 if (!j.Funded && (j.Worker==null || j.Worker==Guild.PlayerId)) grade+=$" · {GuildRanks.Merit(j)} merit";
@@ -284,9 +312,9 @@ public sealed partial class GuildWindow : ModToolBehaviour
                 art.Label(paper,state,15,Faded);
                 if (j.LastReport!=null) art.Label(paper,j.LastReport,16,Faded);
                 if (journal && j.Paid) foreach (var entry in j.Events.Skip(1).Where(s=>s!=j.LastReport)) art.Label(paper,entry,16,Faded);
-                if (j.Work==Work.Procurement && j.Worker==Guild.PlayerId && j.Open)
+                if (j.Work==Work.Procurement && j.Worker==Guild.PlayerId && j.Stage==Stage.Active)
                     art.Label(paper,$"In your pack  ·  {Guild.Bag.items.Count(it=>it.name==j.Item)}/{j.Quantity}",17,Ink);
-                if (Desk && j.Stage==Stage.Offered && !j.Funded && j.Reserved==null)
+                if (atDesk && j.Stage==Stage.Offered && !j.Funded && j.Reserved==null)
                 {
                     var signature=Node(paper,"Signature"); Stack(signature,true);
                     if (c.Standing.Rank<GuildRanks.Requirement(j))
@@ -297,16 +325,17 @@ public sealed partial class GuildWindow : ModToolBehaviour
                         Size((RectTransform)accept.transform,167,34);
                     }
                 }
-                if (Desk && j.Funded && j.Stage is Stage.Offered or Stage.Failed)
+                if (atDesk && j.Funded && j.Stage is Stage.Offered or Stage.Failed)
                     ActionButton(paper,"Withdraw and reclaim deposit",()=>Guild.Cancel(j));
-                if (Desk && j.Funded && j.Stage==Stage.Offered) ActionButton(paper,"Increase reward by 5 gold",()=>{
+                if (atDesk && j.Funded && j.Stage==Stage.Offered) ActionButton(paper,"Increase reward by 5 gold",()=>{
+                    if (j.Stage!=Stage.Offered) return "This request is no longer open.";
                     if (Guild.Bag.gold<5 || j.Gold>int.MaxValue-5) return "Insufficient funds or reward limit reached.";
                     Guild.Bag.gold-=5; j.Gold+=5;
                     RecordAction($"The player added 5 gold to the reward for “{j.Title}”, bringing it to {j.Gold} gold.",j);
                     return "Reward increased."; });
-                if (Guild.AtCounter(speaker) && j.Worker==Guild.PlayerId && j.Open)
+                if (atCounter && j.Worker==Guild.PlayerId && j.Open)
                     ActionButton(paper,"Turn in to representative",()=>Guild.PlayerAction(j,speaker));
-                if (Desk && j.Stage==Stage.Delivered) ActionButton(paper,"Release delivery to "+j.RecipientName,()=>Guild.Collect(j));
+                if (atDesk && j.Stage==Stage.Delivered) ActionButton(paper,"Release delivery to "+j.RecipientName,()=>Guild.Collect(j));
                 if (j.Paid && j.Named && PartyBridge.Pay==null) art.Label(paper,"The guild holds this adventurer’s personal earnings.",16,Faded);
             }
         }
@@ -322,6 +351,21 @@ public sealed partial class GuildWindow : ModToolBehaviour
             ? region.Substring(0,region.Length-coordinates.Length) : region;
     }
     internal static string Instructions(Contract j) => j.Work switch {
+        _ when j.Stage==Stage.Cancelled=>"The request was withdrawn.",
+        _ when j.Stage==Stage.Failed=>j.Funded ? "The assignment failed. Reclaim your deposit at the guild." : "The assignment failed.",
+        Work.Survey when j.Paid=>"Survey completed in "+j.Region+".",
+        Work.Bounty when j.Paid=>"Hunt completed in "+j.Region+".",
+        Work.Survey or Work.Bounty when j.Worker==Guild.PlayerId && j.Stage==Stage.Returning=>
+            "Fieldwork completed in "+j.Region+". See the representative for payment.",
+        Work.Procurement when j.Worker==Guild.PlayerId && j.Stage==Stage.Returning=>
+            "Supplies handed in. Make room in your pack and collect your reward from the representative.",
+        Work.Courier when j.Paid=>$"The parcel was delivered to {j.RecipientName}.",
+        Work.Courier when j.Worker==Guild.PlayerId && j.Stage==Stage.Returning=>$"Parcel delivered to {j.RecipientName}. Return to the representative for payment.",
+        Work.Rescue when j.Paid=>$"{j.RecipientName} resumed their original assignment.",
+        Work.Rescue when j.Worker==Guild.PlayerId && j.Stage==Stage.Returning=>$"{j.RecipientName} resumed their assignment. See the representative for payment.",
+        Work.Rescue or Work.Escort when j.Stage==Stage.Escorting=>$"Stay close to {j.RecipientName} on the way back to Silverpine.",
+        Work.Procurement when j.Stage==Stage.Delivered=>$"{j.Remaining} × {j.Item} await collection for {j.RecipientName}.",
+        Work.Procurement when j.Paid=>$"{j.Quantity} × {j.Item} delivered to {j.RecipientName}.",
         Work.Procurement=>$"Gathering area  ·  {WorkerArea(j)}. Bring {j.Quantity} × {j.Item} from any source to the representative.",
         Work.Courier when j.Worker==Guild.PlayerId=>$"Find {j.RecipientName} and choose Deliver parcel under Guild assignment. Return to the representative for payment.",
         Work.Courier when j.Named && j.Stage==Stage.Active=>j.ParcelCollected ? $"{j.WorkerName} is carrying the parcel to {j.RecipientName}." :
@@ -339,19 +383,22 @@ public sealed partial class GuildWindow : ModToolBehaviour
     {
         if (!Guild.Near(speaker)) { Note("Field report","The traveler is out of reach."); return; }
         var page=Note(speaker.GetFinalName()); string k=Guild.Key(speaker);
-        var application=c.Jobs.Find(j=>j.Stage==Stage.Offered && j.Applicant==k);
+        var application=c.CurrentJobs.Find(j=>j.Stage==Stage.Offered && j.Applicant==k);
         if (application!=null) art.Label(page,"Heading to the representative to ask for “"+application.Title+"”.",17,Ink);
-        foreach (var request in Plugin.RequestsBy(c,k))
-            art.Label(page,request.RequestAccount(),17,Ink);
-        foreach (var j in c.Jobs.Where(j=>j.Open && j.Issuer!=k && (j.Worker==k || j.Patient==k || j.Beneficiary==k)))
+        foreach (var j in c.CurrentJobs.Where(j=>j.Open && j.Issuer!=k && (j.Worker==k || j.Patient==k || j.Beneficiary==k)))
         {
             art.Label(page,j.Title,23,Ink,true);
             art.Label(page,$"{j.Stage}   ·   {j.Progress}/{j.Quantity}",17,Faded);
             if (k==j.Worker) foreach (var entry in j.Events) art.Label(page,entry,17,Ink);
-            if (j.Work==Work.Courier && j.Worker==Guild.PlayerId && k==j.Beneficiary)
+            if (j.Work==Work.Courier && j.Stage==Stage.Active && j.Worker==Guild.PlayerId && k==j.Beneficiary)
                 ActionButton(page,"Deliver parcel",()=>Guild.PlayerAction(j,speaker));
         }
-        if (c.Jobs.Any(j=>j.Stage==Stage.Active && (j.Worker==k && j.Work==Work.Procurement || j.Patient==k) || j.Stage==Stage.Stranded && j.Worker==k))
-            ActionButton(page,"Contribute supplies or begin escort",()=>Expeditions.Interact(speaker));
+        if (c.CurrentJobs.Any(j=>j.Stage==Stage.Active && j.Worker==k && j.Work==Work.Procurement && Guild.InRegion(j)))
+            ActionButton(page,"Contribute supplies",()=>Expeditions.Interact(speaker));
+        if (c.CurrentJobs.Any(j=>j.Patient==k && Guild.InRegion(j) && (j.Stage==Stage.Active && j.Worker==Guild.PlayerId ||
+            j.Stage==Stage.Offered && j.Work==Work.Rescue)))
+            ActionButton(page,"Begin escort",()=>Expeditions.Interact(speaker));
+        foreach (var request in Plugin.RequestsBy(c,k))
+            art.Label(page,request.RequestAccount(),17,Ink);
     }
 }

@@ -11,19 +11,27 @@ internal static partial class Expeditions
     internal const string Prefix = "silverpine.guild.trip.";
     private static readonly string[] Hires = { "Wren", "Ash", "Flint", "Reed" };
     private static readonly Vector2Int[] Steps = { Vector2Int.up, Vector2Int.right, Vector2Int.down, Vector2Int.left };
-    private static readonly HashSet<string> credited = new();
     private static readonly HashSet<int> harvested = new();
-    private static int harvestFrame;
+    private static int harvestFrame=-1;
+    private static ResourceNode[] harvestNodes;
     private static int lastTurn = -1;
-    internal static void Reset() { credited.Clear(); lastTurn = -1; }
+    internal static void Reset() { lastTurn = -1; ClearResources(); }
+    internal static void ClearResources()
+    {
+        harvestFrame=-1;
+        harvested.Clear();
+        harvestNodes=null;
+    }
 
     internal static bool Assigned(NeuralNPC n)
     {
         var c = GuildStore.Current;
         if (c == null || !n) return false;
         string k = Guild.Key(n);
-        return c.Posts.ContainsKey(k) || c.Jobs.Any(j => j.Stage == Stage.Offered && j.Applicant == k ||
-            j.Open && (j.Worker == k || j.EscortInField && j.Patient == k));
+        if (c.Posts.ContainsKey(k)) return true;
+        foreach (var j in c.CurrentJobs)
+            if (j.Stage==Stage.Offered && j.Applicant==k || j.Open && (j.Worker==k || j.EscortInField && j.Patient==k)) return true;
+        return false;
     }
     internal static bool Free(NeuralNPC n)
     {
@@ -51,7 +59,7 @@ internal static partial class Expeditions
     internal static bool CanFight(NeuralNPC n)
     {
         var c = GuildStore.Current;
-        if (c == null || !Guild.Ready || !c.Posts.TryGetValue(Guild.Key(n),out var post)) return false;
+        if (c == null || !n || !Guild.Ready || !c.Posts.TryGetValue(Guild.Key(n),out var post)) return false;
         var j = Guild.Find(post.Contract);
         return j?.Named == true && j.Worker == Guild.Key(n) && j.Stage == Stage.Active && (j.Work == Work.Courier || Guild.InRegion(j)) &&
             Owned(n.GetComponent<NPCRoutineExecutor>()) && OnTile(n,DungeonGenerationManager.Instance.currentPlayerWorldTilePosition);
@@ -64,16 +72,35 @@ internal static partial class Expeditions
         lastTurn = Guild.Now;
         Guild.Stock(c);
         Dispatch(c);
-        foreach (var j in c.Jobs.ToArray())
+        var jobs=c.CurrentJobs;
+        // A stranded worker may append a rescue while advancing. Process it next turn.
+        int count=jobs.Count;
+        for (int i=0;i<count;i++)
         {
+            var j=jobs[i];
             if (j.Open) Advance(c,j);
         }
+        jobs.RemoveAll(j=>!j.Open && j.Stage!=Stage.Offered);
         PlaceAll();
-        foreach (var j in c.Jobs.Where(x => x.Named && x.Paid && !credited.Contains(x.Id)))
+        PayAdventurers(c);
+    }
+
+    private static void PayAdventurers(Charter c)
+    {
+        if (PartyBridge.Pay==null) return;
+        // Companion Party deduplicates receipts across restores. Replay the ledger once per
+        // loaded world, then retry only payments that could not be delivered.
+        var pending=c.PendingRewards ??= c.Jobs.FindAll(j=>j.Paid && j.Named);
+        int retained=0;
+        for (int i=0;i<pending.Count;i++)
         {
-            var n = Guild.Actor(j.Worker);
-            if (n && PartyBridge.Pay != null && PartyBridge.Pay(n,j.Id,j.Gold,j.Prize)) credited.Add(j.Id);
+            var j=pending[i];
+            if (Guild.Now<j.RetryPayment) { pending[retained++]=j; continue; }
+            if (PartyBridge.TryPay(Guild.Actor(j.Worker),j.Id,j.Gold,j.Prize)) continue;
+            j.RetryPayment=Guild.Now+Hour;
+            pending[retained++]=j;
         }
+        if (retained<pending.Count) pending.RemoveRange(retained,pending.Count-retained);
     }
 
     private static bool Interrupted(Contract j)
@@ -97,6 +124,8 @@ internal static partial class Expeditions
     }
     private static void Advance(Charter c, Contract j)
     {
+        // A completed handoff stays payable even if the addressee later leaves the world.
+        if (j.Stage==Stage.Returning && j.Worker==Guild.PlayerId) return;
         if (j.Work == Work.Courier && !Guild.Actor(j.Beneficiary))
         {
             if (Guild.Now > j.Due + 2880) Fail(j);
@@ -111,8 +140,8 @@ internal static partial class Expeditions
         if (j.Stage == Stage.Stranded)
         {
             // A withdrawn rescue never pays out; its already signed parent can still finish.
-            var rescue = c.Jobs.LastOrDefault(r => r.Parent == j.Id);
-            if (rescue?.Stage == Stage.Cancelled) ResumeExpedition(j,"The guild arranged assistance for " + j.WorkerName + ".");
+            if (!c.CurrentJobs.Exists(r=>r.Rescuing(j)))
+                ResumeExpedition(j,"The guild arranged assistance for " + j.WorkerName + ".");
             return;
         }
         if (j.Stage == Stage.Travelling)
@@ -180,9 +209,12 @@ internal static partial class Expeditions
         if (present)
         {
             if (!CanFight(n)) return;
-            if (j.Work is Work.Procurement or Work.Bounty && j.TargetPrefab == null && Guild.Now > j.Due + 120)
+            if (j.Work==Work.Procurement && Guild.Now > j.Due + 120)
             {
-                var alternatives = Guild.RegionsFor(j.Work,j.Item).Where(t => t.position != new Vector2Int(j.X,j.Y)).ToArray();
+                var current=new Vector2Int(j.X,j.Y);
+                var biome=DungeonGenerationManager.Instance.worldTiles[current].GetDisplayName();
+                var alternatives=Guild.RegionsFor(j.Work,j.Item).Where(t=>t.position!=current &&
+                    (!j.Funded || t.GetDisplayName()==biome)).ToArray();
                 if (alternatives.Length > 0)
                 {
                     var next = alternatives[Random.Range(0,alternatives.Length)];
@@ -197,6 +229,8 @@ internal static partial class Expeditions
             if (j.Work == Work.Procurement) { j.NextGather = Guild.Now + Math.Max(1,j.GatherInterval); Gather(j,n); return; }
             if (j.Work == Work.Bounty)
             {
+                // A commissioned hunt is bound to the player's chosen tile.
+                if (j.TargetPrefab==null && Guild.Now>j.Due+120) { Fail(j); return; }
                 var target=Bounties.Find(j.Id);
                 if (!target) Wander(n);
                 else if ((n.transform.position-target.transform.position).sqrMagnitude>2) Aim(n,target.transform.GetVector2IntPosition());
@@ -246,7 +280,7 @@ internal static partial class Expeditions
             ResumeExpedition(parent,j.WorkerName + " helped " + parent.WorkerName + " return to their assignment.");
         }
         j.Progress = j.Quantity; j.Stage = Stage.Returning; j.Due = Guild.Now + 45;
-        Guild.Event(j,j.WorkerName + " completed the fieldwork for " + j.Title + ".");
+        Guild.Event(j,j.WorkerName + " completed the fieldwork for " + j.Title + ".",true);
     }
     private static void ResumeExpedition(Contract job,string report)
     {
@@ -268,7 +302,7 @@ internal static partial class Expeditions
         j.Stage = Stage.Stranded;
         string note = j.WorkerName + " missed their check-in from " + j.Region + ".";
         Guild.Event(j,note,true);
-        if (c.Jobs.Any(k => k.Parent == j.Id && (k.Open || k.Stage == Stage.Offered))) return;
+        if (c.CurrentJobs.Exists(k=>k.Rescuing(j))) return;
         // An emergency can draw on future guild income. Reserve the entire promised fee now.
         var rescue = Guild.Offer(Work.Rescue,DungeonGenerationManager.Instance.worldTiles[new Vector2Int(j.X,j.Y)],null,1,null,Guild.GuildId,j.Worker);
         rescue.Parent = j.Id; rescue.Patient = j.Worker; c.Treasury -= rescue.Gold;
@@ -278,28 +312,29 @@ internal static partial class Expeditions
     {
         if (!j.Open && j.Stage != Stage.Offered) return;
         j.Stage = Stage.Failed;
+        j.Applicant = null;
         if (!j.Funded) GuildStore.Current.Treasury += j.Payout;
         Guild.Event(j,$"The guild could not complete “{j.Title}”.",true);
-        foreach (var child in GuildStore.Current.Jobs.Where(k => k.Parent == j.Id && (k.Open || k.Stage == Stage.Offered)).ToArray()) Fail(child);
+        foreach (var child in GuildStore.Current.CurrentJobs.FindAll(k=>k.Rescuing(j))) Fail(child);
     }
 
     internal static string Interact(NeuralNPC n)
     {
         if (!Guild.Near(n)) return "Move closer.";
         var c = GuildStore.Current; string k = Guild.Key(n);
-        var rescue = c.Jobs.FirstOrDefault(j => j.Work == Work.Rescue && j.Patient == k && j.Stage == Stage.Offered);
+        var rescue = c.CurrentJobs.Find(j => j.Work == Work.Rescue && j.Patient == k && j.Stage == Stage.Offered);
         if (rescue != null && !Guild.Accept(rescue,Guild.PlayerId) && c.Standing.Rank<GuildRanks.Requirement(rescue))
             return $"The guild requires {GuildRanks.Requirement(rescue)} rank to sign this rescue.";
-        var pickup = c.Jobs.FirstOrDefault(j => j.Worker == Guild.PlayerId && j.Stage == Stage.Active && j.Patient == k && Guild.InRegion(j));
+        var pickup = c.CurrentJobs.Find(j => j.Worker == Guild.PlayerId && j.Stage == Stage.Active && j.Patient == k && Guild.InRegion(j));
         if (pickup != null)
         {
             PartyBridge.Assist(n);
             pickup.Stage = Stage.Escorting;
-            Guild.Event(pickup,Player.Instance.playerName + " found " + n.GetFinalName() + " and is escorting them to Silverpine.");
+            Guild.Event(pickup,Player.Instance.playerName + " found " + n.GetFinalName() + " and is escorting them to Silverpine.",true);
             PlaceAll();
             return "Stay together and return to Silverpine.";
         }
-        var j = c.Jobs.FirstOrDefault(x => x.Worker == k && x.Work == Work.Procurement && x.Stage == Stage.Active && Guild.InRegion(x));
+        var j = c.CurrentJobs.Find(x => x.Worker == k && x.Work == Work.Procurement && x.Stage == Stage.Active && Guild.InRegion(x));
         var item = j == null ? null : Guild.Bag.items.FirstOrDefault(i => i.name == j.Item);
         if (item == null) return "No matching supplies to contribute.";
         j.Cargo.Add(Guild.Pack(item));
@@ -314,17 +349,31 @@ internal static partial class Expeditions
         if (c == null || !Guild.Ready || !player && !worker) return;
         var key = player ? Guild.PlayerId : Guild.Key(worker);
         var mark = enemy.GetComponent<BountyMark>();
-        var job = c.Jobs.FirstOrDefault(j => j.Stage == Stage.Active && j.Work == Work.Bounty && j.Worker == key && Guild.InRegion(j) &&
+        var job = c.CurrentJobs.Find(j => j.Stage == Stage.Active && j.Work == Work.Bounty && j.Worker == key && Guild.InRegion(j) &&
             OnTile(enemy,new Vector2Int(j.X,j.Y)) && (mark ? j.Id == mark.ContractId : j.TargetPrefab == null));
         if (job != null) CompleteField(job);
     }
 
     private static void Gather(Contract j, NeuralNPC n)
     {
-        if (harvestFrame != Time.frameCount) { harvested.Clear(); harvestFrame = Time.frameCount; }
+        if (harvestFrame!=Time.frameCount)
+        {
+            harvested.Clear();
+            harvestFrame=Time.frameCount;
+            harvestNodes=UnityEngine.Object.FindObjectsByType<ResourceNode>(FindObjectsSortMode.None);
+        }
         var origin = n.transform.GetVector2IntPosition();
-        var node = UnityEngine.Object.FindObjectsOfType<ResourceNode>().Where(r => r.isActiveAndEnabled &&
-            !harvested.Contains(r.GetInstanceID()) && (string)Guild.ResourceName.GetValue(r) == j.Item && OnTile(r,new Vector2Int(j.X,j.Y))).OrderBy(r => (r.transform.position - n.transform.position).sqrMagnitude).FirstOrDefault();
+        ResourceNode node=null;
+        int nearest=int.MaxValue;
+        foreach (var candidate in harvestNodes)
+        {
+            if (!candidate || !candidate.isActiveAndEnabled || Guild.ResourceName(candidate)!=j.Item ||
+                harvested.Contains(candidate.GetInstanceID())) continue;
+            int distance=(candidate.transform.GetVector2IntPosition()-origin).sqrMagnitude;
+            if (distance>=nearest || !OnTile(candidate,new Vector2Int(j.X,j.Y))) continue;
+            node=candidate;
+            nearest=distance;
+        }
         if (!node) { Wander(n); return; }
         var target = node.transform.GetVector2IntPosition();
         if ((origin-target).sqrMagnitude > 2) { Aim(n,target); return; }
@@ -374,7 +423,7 @@ internal static partial class Expeditions
         var c = GuildStore.Current;
         if (!Guild.Ready || c == null) return movers;
         var pos = Player.Instance.transform.GetVector2IntPosition();
-        foreach (var j in c.Jobs.Where(j => j.Worker == Guild.PlayerId && j.Stage == Stage.Escorting))
+        foreach (var j in c.CurrentJobs.Where(j => j.Worker == Guild.PlayerId && j.Stage == Stage.Escorting))
         {
             var n = Guild.Actor(j.Patient);
             if (n && Owned(n.GetComponent<NPCRoutineExecutor>()) && (pos-n.transform.GetVector2IntPosition()).sqrMagnitude <= 36 &&
@@ -388,22 +437,36 @@ internal static partial class Expeditions
         var c = GuildStore.Current;
         if (c == null || !Guild.Ready) return;
         Bounties.ReleaseFinished(c);
-        foreach (var bounty in c.Jobs.Where(j => j.TargetPrefab != null && j.Stage is (Stage.Active or Stage.Travelling) && Guild.InRegion(j)))
-            Bounties.Place(bounty);
-        var wanted = new HashSet<string>();
-        foreach (var j in c.Jobs.Where(j => j.Stage == Stage.Offered && j.Applicant != null))
+        var jobs=c.CurrentJobs;
+        HashSet<string> wanted=null;
+        foreach (var j in jobs)
         {
-            wanted.Add(j.Applicant);
+            if (j.TargetPrefab!=null && j.Stage is (Stage.Active or Stage.Travelling) && Guild.InRegion(j)) Bounties.Place(j);
+            if (j.Stage!=Stage.Offered || j.Applicant==null) continue;
+            (wanted ??= new HashSet<string>()).Add(j.Applicant);
             var applicant = Guild.Actor(j.Applicant);
             if (applicant) DirectTravel(c,j,applicant,ToDesk,Guild.Actor(c.Representative));
         }
-        foreach (var j in c.Jobs.Where(j => j.Open))
-        foreach (var k in Roles(j))
+        foreach (var j in jobs)
         {
-            wanted.Add(k);
+            if (!j.Open) continue;
+            if (j.Named) PlaceRole(j,j.Worker);
+            if (j.EscortInField) PlaceRole(j,j.Patient);
+        }
+        if (c.Posts.Count>0)
+        {
+            List<string> released=null;
+            foreach (var key in c.Posts.Keys)
+                if (wanted?.Contains(key)!=true) (released ??= new List<string>()).Add(key);
+            if (released!=null) foreach (var key in released) Release(c,key);
+        }
+
+        void PlaceRole(Contract j,string k)
+        {
+            (wanted ??= new HashSet<string>()).Add(k);
             var n = Guild.Actor(k);
-            if (!n) continue;
-            var escort = c.Jobs.FirstOrDefault(r => r.Patient == k && r.Worker == Guild.PlayerId && r.Stage == Stage.Escorting);
+            if (!n) return;
+            var escort = jobs.Find(r => r.Patient == k && r.Worker == Guild.PlayerId && r.Stage == Stage.Escorting);
             Place(c,n,j,escort != null,arrival,crossing?.Contains(k) == true);
             if (arrival && escort == j && j.Work == Work.Escort && Guild.InTown && OnTile(n,Vector2Int.zero) &&
                 Guild.Near(n) && n.GetComponent<NPCRoutineExecutor>()?.currentRoutine?.id == Prefix+j.Id)
@@ -412,7 +475,6 @@ internal static partial class Expeditions
                 wanted.Remove(k);
             }
         }
-        foreach (var key in c.Posts.Keys.Where(k => !wanted.Contains(k)).ToArray()) Release(c,key);
     }
 
     private static void Place(Charter c, NeuralNPC n, Contract j, bool follow, bool arrival, bool crossed)
